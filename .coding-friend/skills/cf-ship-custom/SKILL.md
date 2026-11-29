@@ -7,7 +7,8 @@ user's own messages direct the flow.
 
 This is a **version bump + changelog + ship** workflow for OpenDisplay. The release runs
 **entirely on this machine** (`docs/RELEASING.md`): `xcodegen generate` → archive → Developer ID
-sign → Sparkle helper re-sign → notarize + staple → zip + DMG → GitHub Release → Sparkle appcast.
+sign → Sparkle helper re-sign → notarize + staple → zip + DMG → GitHub Release → Sparkle appcast →
+Homebrew cask (`Casks/coprimal-opendisplay.rb` in the tap `Coprimal/homebrew-tap`, `brew install --cask coprimal/tap/coprimal-opendisplay`).
 The only CI is `.github/workflows/pages.yml`: the appcast is `appcast.xml` committed on `main`, and
 each push of it deploys it to `https://opendisplay.coprimal.dev/appcast.xml` (`SUFeedURL`).
 
@@ -16,7 +17,7 @@ This **Before** section handles prep (commits → version → changelog → file
 
 **Fully autonomous — never ask the user anything.** Running `/cf-ship` is the approval for
 the whole flow: version bump, changelog, commit, push to `main`, and `scripts/ship.sh`
-(public GitHub Release + appcast). Do not ask to confirm the version, do not ask to review
+(public GitHub Release + appcast + Homebrew cask). Do not ask to confirm the version, do not ask to review
 the changelog, do not ask before pushing or before `ship.sh`. Decide with the rules below and
 keep going. These overrides beat the generic cf-ship rules:
 
@@ -55,6 +56,9 @@ gh auth status
 
 # 6. Repo visibility
 gh repo view Coprimal/OpenDisplay --json visibility --jq .visibility
+
+# 7. Push rights on the Homebrew tap
+gh api repos/Coprimal/homebrew-tap --jq .permissions.push
 ```
 
 - Check 1, branch: not on `main` → stop ("switch to main: `git switch main`"). Never switch
@@ -66,7 +70,7 @@ gh repo view Coprimal/OpenDisplay --json visibility --jq .visibility
   diverged — rebase or merge by hand, then run /cf-ship again." Never `pull --rebase` or force-push.
 - Check 1, dirty tree: if the only tracked changes (staged or not) are in `CHANGELOG.md`,
   `project.yml` and/or `appcast.xml`, they may be leftovers of an earlier `/cf-ship` that stopped
-  before its commit, or the user's own edits. Do this only **after checks 2–6 pass**. Never discard
+  before its commit, or the user's own edits. Do this only **after checks 2–7 pass**. Never discard
   them: set them aside recoverably with `git stash push -m "cf-ship leftover $(date +%F)" -- <only
   the listed files that have tracked changes>` (covers staged and unstaged changes). Immediately
   print the stash name and "restore with `git stash pop`", and repeat that line in every later stop
@@ -95,6 +99,9 @@ gh repo view Coprimal/OpenDisplay --json visibility --jq .visibility
   Pages serves opendisplay.coprimal.dev only from a public repo, and every build downloads the
   release assets without auth). Anything else → stop: "make the repo public first".
   Never change the repository's visibility yourself.
+- Check 7: must print `true` (`scripts/publish-cask.sh` commits the cask to the tap). Anything
+  else → stop: "gh has no push rights on Coprimal/homebrew-tap — `gh auth login` with an account
+  that can push there". Never change the tap's access yourself.
 
 ### Resume (check right after B0)
 
@@ -148,10 +155,18 @@ gh repo view Coprimal/OpenDisplay --json visibility --jq .visibility
     do not run `publish-appcast.sh`: "The vX.Y.Z release asset differs from the local notarized build.
     Check the release by hand, or roll it back (docs/RELEASING.md §3) and run /cf-ship again."
   - Then run `scripts/publish-appcast.sh release/export/OpenDisplay-X.Y.Z.zip` on the **local**
-    zip (it commits `chore(release): appcast vX.Y.Z` and pushes to `main`), check the feed and print the summary
-    (Step A2) and stop.
+    zip (it commits `chore(release): appcast vX.Y.Z` and pushes to `main`), then
+    `scripts/publish-cask.sh X.Y.Z`, check the feed and the cask, print the summary (Step A2) and
+    stop.
+- **(c2) Cask behind.** Tag `vX.Y.Z` exists on origin, the appcast on `origin/main` has
+  `/vX.Y.Z/`, but the tap's cask is another version: `gh api repos/Coprimal/homebrew-tap/contents/Casks/coprimal-opendisplay.rb --jq .content | base64 -D | grep -qF 'version "X.Y.Z"'`
+  fails on a fetched file, or the file is missing (a 404). If `gh api` itself fails for another
+  reason (network, rate limit, auth), STOP and report it instead. The last step of
+  `scripts/ship.sh` failed: run `scripts/publish-cask.sh X.Y.Z` (it reads the sha256 from the
+  release asset; no local file needed), check the cask, then print the summary block of Step A2
+  and stop (skip A2's pages.yml wait and feed check: (c2) pushes no appcast commit).
 - **(d)** Otherwise (no tag for `X.Y.Z` on origin and `HEAD` is not its release commit, or the
-  tag exists and the appcast already has it) → normal flow from Step B1.
+  tag exists and both the appcast and the cask already have it) → normal flow from Step B1.
 
 ### Step B1: Collect unreleased commits
 
@@ -298,8 +313,8 @@ report its error (the next `/cf-ship` resumes from the remote state, see Resume)
 With a notary profile override, put it on the same command line:
 `NOTARY_PROFILE=<name> scripts/ship.sh`.
 
-Before building it requires branch `main`, `HEAD` equal to `origin/main`, `gh` authenticated, a
-clean tree of tracked files, a non-empty `## [X.Y.Z]` section in `CHANGELOG.md`, and no existing
+Before building it requires branch `main`, `HEAD` equal to `origin/main`, `gh` authenticated,
+push rights on `Coprimal/homebrew-tap`, a clean tree of tracked files, a non-empty `## [X.Y.Z]` section in `CHANGELOG.md`, and no existing
 tag `vX.Y.Z` (use Resume). Then it chains:
 
 1. `scripts/build-and-notarize.sh` — guards → `xcodegen generate` → archive → Developer ID
@@ -311,6 +326,9 @@ tag `vX.Y.Z` (use Resume). Then it chains:
 3. `scripts/publish-appcast.sh release/export/OpenDisplay-X.Y.Z.zip` —
    `generate_appcast --account OpenDisplay`, writes `appcast.xml` at the repo root, commits it as
    `chore(release): appcast vX.Y.Z` and pushes to `main`.
+4. `scripts/publish-cask.sh X.Y.Z` — reads the DMG's sha256 from the release asset's `digest`,
+   renders `Casks/coprimal-opendisplay.rb` and commits it to `Coprimal/homebrew-tap` (`coprimal-opendisplay X.Y.Z`) through the
+   GitHub API; does nothing when the tap already has it. Nothing changes in this repo.
 
 If Keychain prompts appear (codesign, notarytool, generate_appcast), the user clicks **Always Allow**.
 
@@ -323,6 +341,8 @@ then `gh run watch <run id> -R Coprimal/OpenDisplay --exit-status`.
 Then check the live feed:
 `curl -fsSL https://opendisplay.coprimal.dev/appcast.xml | grep -F '/vX.Y.Z/'`.
 A failed run, or no `/vX.Y.Z/` item in the feed → STOP and report it; do not print the summary.
+Then check the cask with the `gh api repos/Coprimal/homebrew-tap/contents/Casks/coprimal-opendisplay.rb --jq .content | base64 -D | grep -qF 'version "X.Y.Z"'` command of Resume (c2); if it fails,
+run `scripts/publish-cask.sh X.Y.Z` once and check again, and STOP with its error if it still fails.
 
 ```
 Shipped (local flow):
@@ -330,6 +350,7 @@ Shipped (local flow):
                       OpenDisplay-X.Y.Z.dmg (manual download), in release/export/
   GitHub Release: https://github.com/Coprimal/OpenDisplay/releases/tag/vX.Y.Z
   Appcast: https://opendisplay.coprimal.dev/appcast.xml (served by pages.yml)
+  Homebrew: brew install --cask coprimal/tap/coprimal-opendisplay (Coprimal/homebrew-tap)
 ```
 
 ---
@@ -347,7 +368,8 @@ Shipped (local flow):
 - **Commits are one line**, using only the allowed types; release commits are
   `chore(release): …`, never `release:`. No co-author or AI attribution lines.
 - **Only commit these files per release:** `CHANGELOG.md`, `project.yml` in the release commit
-  (and `appcast.xml`, committed by `publish-appcast.sh`). No other commit is allowed. Never stage
+  (and `appcast.xml`, committed by `publish-appcast.sh`). No other commit is allowed in this repo
+  (`scripts/publish-cask.sh` commits only to the tap `Coprimal/homebrew-tap`). Never stage
   `release/`, keys, this SKILL.md, or anything under `docs/`.
 - **Always print the changelog section** in the chat (Step B3) — for the record, not for review.
 - **If a step is unclear, pick the most conservative option and continue** (e.g. PATCH over

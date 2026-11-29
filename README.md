@@ -24,6 +24,15 @@ OpenDisplay is a small menu bar app. One click opens a popover with a card for e
 - Rotation, Set as main and Color profile.
 - Launch at login, updates through Sparkle.
 
+## Install
+
+Download the `.dmg` from [Releases](https://github.com/Coprimal/OpenDisplay/releases/latest) and drag OpenDisplay to
+`/Applications`, or install it with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask coprimal/tap/coprimal-opendisplay
+```
+
 ## Requirements
 
 - macOS 26 or later, Apple silicon. Tested on macOS 27 only.
